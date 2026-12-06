@@ -22,7 +22,6 @@ const db   = getFirestore(app);
 
 const $ = (id) => document.getElementById(id);
 
-/* ---- DOM ---- */
 const loginScreen  = $("login-screen");
 const dashboard    = $("dashboard");
 const googleBtn    = $("google-signin");
@@ -34,7 +33,6 @@ const connDot      = $("conn-dot");
 const connText     = $("conn-text");
 const toastStack   = $("toast-stack");
 
-/* ---- State ---- */
 let currentAdmin = null;
 let adminPrivateKey = null;
 let adminPublicJwk = null;
@@ -138,7 +136,7 @@ async function loadKeyPair() {
   });
 }
 
-/* ---- Logging ---- */
+/* ---- Log ---- */
 async function logAction(action, target = "", result = "success") {
   try {
     await addDoc(collection(db, "logs"), {
@@ -183,29 +181,12 @@ onAuthStateChanged(auth, async (user) => {
   bootstrapped = true;
 
   try {
-    // Step 1: verify authorization by reading config (owner-only read is fine,
-    // but we allow any auth to read; we verify by the rules on writes later).
-    await getDoc(doc(db, "config", "main"));
-  } catch (err) {
-    console.warn("config read failed:", err.code || err.message);
-    // Continue anyway — config may not exist yet
-  }
-
-  try {
     currentAdmin = user;
     sidebarEmail.textContent = user.email || "";
 
-    // Step 2: admin keys
     await bootstrapAdminKeys(user.uid);
+    await ensureOwnerRecord(user.uid);
 
-    // Step 3: register owner (non-fatal)
-    try {
-      await ensureOwnerRecord(user.uid);
-    } catch (e) {
-      console.warn("ensureOwnerRecord skipped:", e.message);
-    }
-
-    // Step 4: show dashboard
     loginScreen.classList.remove("is-active");
     dashboard.classList.add("is-active");
     setLoginStatus("");
@@ -213,7 +194,7 @@ onAuthStateChanged(auth, async (user) => {
 
     startLiveData();
   } catch (err) {
-    console.error("Auth bootstrap failed:", err);
+    console.error("Bootstrap failed:", err);
     setLoginStatus("Bootstrap failed: " + (err.message || err.code));
     await signOut(auth);
     bootstrapped = false;
@@ -271,7 +252,6 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
     const target = btn.dataset.view;
     document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("is-active", b === btn));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("is-active", v.dataset.view === target));
-
     const titles = { inbox: "Inbox", users: "Users", config: "Configuration", logs: "Activity Log" };
     viewTitle.textContent = titles[target] || "Dashboard";
   });
@@ -285,7 +265,6 @@ function startLiveData() {
   loadLogs();
 }
 
-/* ---- Config ---- */
 function loadConfig() {
   if (unsubConfig) unsubConfig();
   unsubConfig = onSnapshot(doc(db, "config", "main"), (snap) => {
@@ -295,9 +274,7 @@ function loadConfig() {
     $("cfg-announcement").value = d.announcement || "";
     $("cfg-lock").dataset.on = String(!!d.locked);
     $("cfg-maintenance").dataset.on = String(!!d.maintenance);
-  }, (err) => {
-    console.warn("config listen:", err.message);
-  });
+  }, (err) => console.warn("config:", err.message));
 }
 
 $("cfg-save-title").addEventListener("click", async () => {
@@ -346,10 +323,7 @@ function loadUsers() {
     snap.forEach((d) => usersMap.set(d.id, d.data()));
     renderUsersTable();
     renderConvList();
-  }, (err) => {
-    console.warn("users listen:", err.message);
-    setConn(false);
-  });
+  }, (err) => { console.warn("users:", err.message); setConn(false); });
 }
 
 function renderUsersTable() {
@@ -360,8 +334,7 @@ function renderUsersTable() {
   const list = Array.from(usersMap.entries()).filter(([uid, u]) => {
     if (u.role === "owner") return false;
     if (!filter) return true;
-    return uid.toLowerCase().includes(filter)
-        || (u.displayName || "").toLowerCase().includes(filter);
+    return uid.toLowerCase().includes(filter) || (u.displayName || "").toLowerCase().includes(filter);
   });
 
   if (list.length === 0) {
@@ -388,19 +361,19 @@ function renderUsersTable() {
     actions.appendChild(openBtn);
 
     if (u.banned) {
-      const unban = document.createElement("button");
-      unban.className = "btn btn--ghost btn--sm";
-      unban.textContent = "Unban";
-      unban.style.marginLeft = "6px";
-      unban.onclick = () => updateUser(uid, { banned: false, banType: null }, "unban");
-      actions.appendChild(unban);
+      const b = document.createElement("button");
+      b.className = "btn btn--ghost btn--sm";
+      b.textContent = "Unban";
+      b.style.marginLeft = "6px";
+      b.onclick = () => updateUser(uid, { banned: false, banType: null }, "unban");
+      actions.appendChild(b);
     } else {
-      const ban = document.createElement("button");
-      ban.className = "btn btn--danger btn--sm";
-      ban.textContent = "Ban";
-      ban.style.marginLeft = "6px";
-      ban.onclick = () => updateUser(uid, { banned: true, banType: "perm" }, "ban");
-      actions.appendChild(ban);
+      const b = document.createElement("button");
+      b.className = "btn btn--danger btn--sm";
+      b.textContent = "Ban";
+      b.style.marginLeft = "6px";
+      b.onclick = () => updateUser(uid, { banned: true, banType: "perm" }, "ban");
+      actions.appendChild(b);
     }
 
     tbody.appendChild(tr);
@@ -422,15 +395,11 @@ $("btn-create-user").addEventListener("click", async () => {
   try {
     const code = generateAccessCode();
     const hash = await sha256Hex(code.replace(/-/g, ""));
-
     await setDoc(doc(db, "accessCodes", hash), {
-      hash,
-      used: false,
-      banned: false,
+      hash, used: false, banned: false,
       createdAt: serverTimestamp(),
       createdBy: auth.currentUser.uid
     });
-
     $("new-code-box").textContent = code;
     $("create-user-panel").hidden = false;
     await logAction("create_access_code");
@@ -463,18 +432,13 @@ async function sha256Hex(str) {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/* ---- Conversations ---- */
+/* ---- Messages ---- */
 function loadAllMessages() {
   if (unsubMessages) unsubMessages();
-  const q = query(
-    collection(db, "messages"),
-    orderBy("createdAt", "asc"),
-    limit(2000)
-  );
+  const q = query(collection(db, "messages"), orderBy("createdAt", "asc"), limit(2000));
   unsubMessages = onSnapshot(q, async (snap) => {
     messagesByUser.clear();
     const adminUid = currentAdmin.uid;
-
     snap.forEach((d) => {
       const m = { id: d.id, ...d.data() };
       const partner = m.senderUid === adminUid ? m.recipientUid : m.senderUid;
@@ -482,13 +446,9 @@ function loadAllMessages() {
       if (!messagesByUser.has(partner)) messagesByUser.set(partner, []);
       messagesByUser.get(partner).push(m);
     });
-
     renderConvList();
     if (selectedUid) await renderActiveChat();
-  }, (err) => {
-    console.warn("messages listen:", err.message);
-    setConn(false);
-  });
+  }, (err) => { console.warn("messages:", err.message); setConn(false); });
 }
 
 function renderConvList() {
@@ -500,21 +460,16 @@ function renderConvList() {
   const entries = [];
 
   usersMap.forEach((u, uid) => {
-    if (u.role === "owner") return;
-    if (uid === adminUid) return;
+    if (u.role === "owner" || uid === adminUid) return;
     entries.push({ uid, u });
   });
-
   messagesByUser.forEach((_, uid) => {
-    if (!usersMap.has(uid) && uid !== adminUid) {
-      entries.push({ uid, u: usersMap.get(uid) || { uid } });
-    }
+    if (!usersMap.has(uid) && uid !== adminUid) entries.push({ uid, u: { uid } });
   });
 
   const filtered = entries.filter(({ uid, u }) => {
     if (!filter) return true;
-    const name = (u.displayName || "").toLowerCase();
-    return name.includes(filter) || uid.toLowerCase().includes(filter);
+    return (u.displayName || "").toLowerCase().includes(filter) || uid.toLowerCase().includes(filter);
   });
 
   filtered.sort((a, b) => {
@@ -534,7 +489,6 @@ function renderConvList() {
     const msgs = messagesByUser.get(uid) || [];
     const last = msgs[msgs.length - 1];
     const name = u.displayName || ("User " + uid.slice(0, 6));
-
     const el = document.createElement("div");
     el.className = "conv-item" + (uid === selectedUid ? " is-active" : "");
     el.innerHTML = `
@@ -564,16 +518,19 @@ async function openConversation(uid) {
   $("btn-ban").textContent = u.banned ? "Unban" : "Ban";
   $("btn-ban").className = u.banned ? "btn btn--ghost btn--sm" : "btn btn--danger btn--sm";
   $("btn-ban").onclick = () => updateUser(uid, { banned: !u.banned, banType: u.banned ? null : "perm" }, u.banned ? "unban" : "ban");
-
   $("btn-rename").onclick = () => openRenameDialog(uid);
 
-  if (!userAesKeys.has(uid) && u.publicKey) {
-    try {
-      const pub = await importPubJwk(u.publicKey);
-      const aes = await deriveAes(adminPrivateKey, pub);
-      userAesKeys.set(uid, aes);
-    } catch (e) {
-      console.warn("derive key failed:", e.message);
+  if (!userAesKeys.has(uid)) {
+    if (!u.publicKey) {
+      toast("User has not connected yet. No public key.", true);
+    } else {
+      try {
+        const pub = await importPubJwk(u.publicKey);
+        const aes = await deriveAes(adminPrivateKey, pub);
+        userAesKeys.set(uid, aes);
+      } catch (e) {
+        toast("Key derive failed: " + e.message, true);
+      }
     }
   }
 
@@ -587,12 +544,10 @@ async function renderActiveChat() {
   const msgs = (messagesByUser.get(selectedUid) || []).slice().sort((a, b) => {
     return (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0);
   });
-
   if (msgs.length === 0) {
     container.innerHTML = `<div class="chat-msgs-empty">No messages yet. Say hello.</div>`;
     return;
   }
-
   const aes = userAesKeys.get(selectedUid);
   const adminUid = currentAdmin.uid;
 
@@ -600,28 +555,21 @@ async function renderActiveChat() {
     const isOut = m.senderUid === adminUid;
     const wrap = document.createElement("div");
     wrap.className = "msg " + (isOut ? "msg--out" : "msg--in");
-
     const bubble = document.createElement("div");
     bubble.className = "bubble";
-
     const text = document.createElement("span");
     let plain = null;
     if (aes) plain = await decryptText(m.ciphertext, m.iv, aes);
     text.textContent = plain !== null ? plain : "[unable to decrypt]";
-
     const time = document.createElement("span");
     time.className = "bubble-time";
     time.textContent = formatTime(m.createdAt);
-
     bubble.appendChild(text);
     bubble.appendChild(time);
     wrap.appendChild(bubble);
     container.appendChild(wrap);
   }
-
-  requestAnimationFrame(() => {
-    container.scrollTop = container.scrollHeight;
-  });
+  requestAnimationFrame(() => { container.scrollTop = container.scrollHeight; });
 }
 
 /* ---- Send ---- */
@@ -638,7 +586,7 @@ $("chat-form").addEventListener("submit", async (e) => {
   if (!text) return;
 
   const aes = userAesKeys.get(selectedUid);
-  if (!aes) return toast("Cannot encrypt — user key missing.", true);
+  if (!aes) return toast("Cannot encrypt — open the chat again to derive key.", true);
 
   input.value = "";
   input.style.height = "auto";
@@ -681,10 +629,6 @@ $("rename-save").addEventListener("click", async () => {
     await logAction("rename_user", uid);
     toast("Renamed");
     $("rename-overlay").hidden = true;
-    if (selectedUid === uid) {
-      const u = usersMap.get(uid) || {};
-      $("chat-name").textContent = u.displayName || ("User " + uid.slice(0, 6));
-    }
   } catch (e) { toast("Failed: " + e.message, true); }
 });
 
@@ -712,7 +656,5 @@ function loadLogs() {
       `;
       tbody.appendChild(tr);
     });
-  }, (err) => {
-    console.warn("logs listen:", err.message);
-  });
+  }, (err) => console.warn("logs:", err.message));
 }
