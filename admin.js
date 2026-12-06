@@ -1,30 +1,10 @@
-/* ============================================================
-   ENIGMA ADMIN — Full Logic
-   ============================================================ */
-
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getAuth,
-  GoogleAuthProvider,
-  signInWithPopup,
-  signOut,
-  onAuthStateChanged
+  getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
-  getFirestore,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  setDoc,
-  addDoc,
-  onSnapshot,
-  query,
-  orderBy,
-  serverTimestamp,
-  deleteDoc,
-  writeBatch,
-  limit
+  getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc,
+  onSnapshot, query, orderBy, serverTimestamp, deleteDoc, writeBatch, limit
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -42,19 +22,32 @@ const db   = getFirestore(app);
 
 const $ = (id) => document.getElementById(id);
 
-/* ---------- DOM refs ---------- */
-const loginScreen   = $("login-screen");
-const dashboard     = $("dashboard");
-const googleBtn     = $("google-signin");
-const loginStatus   = $("login-status");
-const sidebarEmail  = $("sidebar-email");
-const signoutBtn    = $("signout-btn");
-const viewTitle     = $("view-title");
-const connDot       = $("conn-dot");
-const connText      = $("conn-text");
-const toastStack    = $("toast-stack");
+/* ---- DOM ---- */
+const loginScreen  = $("login-screen");
+const dashboard    = $("dashboard");
+const googleBtn    = $("google-signin");
+const loginStatus  = $("login-status");
+const sidebarEmail = $("sidebar-email");
+const signoutBtn   = $("signout-btn");
+const viewTitle    = $("view-title");
+const connDot      = $("conn-dot");
+const connText     = $("conn-text");
+const toastStack   = $("toast-stack");
 
-/* ---------- Toast ---------- */
+/* ---- State ---- */
+let currentAdmin = null;
+let adminPrivateKey = null;
+let adminPublicJwk = null;
+let usersMap = new Map();          // uid -> user data
+let messagesByUser = new Map();    // uid -> array of messages
+let selectedUid = null;
+let userAesKeys = new Map();       // uid -> derived AES key
+let unsubConfig = null;
+let unsubUsers = null;
+let unsubMessages = null;
+let unsubLogs = null;
+
+/* ---- Utils ---- */
 function toast(msg, isErr = false) {
   const t = document.createElement("div");
   t.className = "toast" + (isErr ? " toast--err" : "");
@@ -66,29 +59,106 @@ function toast(msg, isErr = false) {
   }, 3000);
 }
 
-/* ---------- Login status ---------- */
+function setConn(on) {
+  connDot.className = "status-dot " + (on ? "is-on" : "is-off");
+  connText.textContent = on ? "Live" : "Offline";
+}
+
 function setLoginStatus(msg, ok = false) {
   loginStatus.textContent = msg;
   loginStatus.classList.toggle("is-ok", ok);
 }
 
-/* ---------- Activity log ---------- */
+function formatTime(ts) {
+  if (!ts) return "";
+  const d = ts.toDate ? ts.toDate() : new Date(ts);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function displayNameFor(uid) {
+  const u = usersMap.get(uid);
+  if (!u) return uid.slice(0, 8) + "…";
+  if (u.displayName) return u.displayName;
+  return "User " + uid.slice(0, 6);
+}
+
+/* ---- Crypto ---- */
+async function generateKeyPair() {
+  return crypto.subtle.generateKey(
+    { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]
+  );
+}
+async function exportJwk(k) { return crypto.subtle.exportKey("jwk", k); }
+async function importPrivJwk(jwk) {
+  return crypto.subtle.importKey("jwk", jwk, { name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+}
+async function importPubJwk(jwk) {
+  return crypto.subtle.importKey("jwk", jwk, { name: "ECDH", namedCurve: "P-256" }, true, []);
+}
+async function deriveAes(priv, pub) {
+  const bits = await crypto.subtle.deriveBits({ name: "ECDH", public: pub }, priv, 256);
+  return crypto.subtle.importKey("raw", new Uint8Array(bits), { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
+}
+function bufToB64(buf) { return btoa(String.fromCharCode(...new Uint8Array(buf))); }
+function b64ToBuf(b64) {
+  const bin = atob(b64); const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return arr.buffer;
+}
+async function encryptText(text, key) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(text));
+  return { ciphertext: bufToB64(ct), iv: bufToB64(iv) };
+}
+async function decryptText(ctB64, ivB64, key) {
+  try {
+    const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBuf(ivB64) }, key, b64ToBuf(ctB64));
+    return new TextDecoder().decode(pt);
+  } catch { return null; }
+}
+
+/* ---- IndexedDB for admin keys ---- */
+function openKeyDB() {
+  return new Promise((res, rej) => {
+    const req = indexedDB.open("enigma_admin_keys", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("keys");
+    req.onsuccess = () => res(req.result);
+    req.onerror = () => rej(req.error);
+  });
+}
+async function storeKeyPair(privJwk, pubJwk) {
+  const db = await openKeyDB();
+  await new Promise((res, rej) => {
+    const tx = db.transaction("keys", "readwrite");
+    tx.objectStore("keys").put({ privJwk, pubJwk }, "current");
+    tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+  });
+}
+async function loadKeyPair() {
+  const db = await openKeyDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction("keys", "readonly");
+    const req = tx.objectStore("keys").get("current");
+    req.onsuccess = () => res(req.result || null);
+    req.onerror = () => rej(req.error);
+  });
+}
+
+/* ---- Logging ---- */
 async function logAction(action, target = "", result = "success") {
   try {
     await addDoc(collection(db, "logs"), {
-      action,
-      target,
-      result,
+      action, target, result,
       adminUid: auth.currentUser?.uid || "unknown",
       adminEmail: auth.currentUser?.email || "unknown",
       timestamp: serverTimestamp()
     });
-  } catch (e) {
-    console.error("log failed:", e);
-  }
+  } catch (e) { console.error("log failed:", e); }
 }
 
-/* ---------- Auth ---------- */
+/* ============================================================
+   LOGIN
+   ============================================================ */
 googleBtn.addEventListener("click", async () => {
   setLoginStatus("");
   googleBtn.disabled = true;
@@ -96,7 +166,7 @@ googleBtn.addEventListener("click", async () => {
   provider.setCustomParameters({ prompt: "select_account" });
   try {
     await signInWithPopup(auth, provider);
-    setLoginStatus("Verifying authorization…", true);
+    setLoginStatus("Verifying…", true);
   } catch (err) {
     console.error(err);
     googleBtn.disabled = false;
@@ -104,10 +174,11 @@ googleBtn.addEventListener("click", async () => {
   }
 });
 
-signoutBtn.addEventListener("click", async () => {
-  try { await signOut(auth); } catch (e) { console.error(e); }
-});
+signoutBtn.addEventListener("click", () => signOut(auth));
 
+/* ============================================================
+   AUTH STATE
+   ============================================================ */
 onAuthStateChanged(auth, async (user) => {
   if (!user) {
     loginScreen.classList.add("is-active");
@@ -117,86 +188,112 @@ onAuthStateChanged(auth, async (user) => {
   }
 
   try {
-    // Rules only allow owner to read /config/main.
+    // Owner check: /config/main is owner-only to write,
+    // so try a harmless read; rules will reject others.
     await getDoc(doc(db, "config", "main"));
 
-    // Authorized
+    currentAdmin = user;
     sidebarEmail.textContent = user.email || "";
+
+    // Bootstrap admin keys
+    await bootstrapAdminKeys(user.uid);
+
+    // Register owner in config + users
+    await ensureOwnerRecord(user.uid);
+
     loginScreen.classList.remove("is-active");
     dashboard.classList.add("is-active");
     setLoginStatus("");
+    setConn(true);
 
     startLiveData();
   } catch (err) {
-    console.warn("Not authorized:", err.code);
+    console.warn("Not authorized:", err.code || err.message);
     setLoginStatus("This account is not authorized.");
     await signOut(auth);
   }
 });
 
-/* ---------- Navigation ---------- */
-const navItems = document.querySelectorAll(".nav-item");
-const views    = document.querySelectorAll(".view");
+async function bootstrapAdminKeys(uid) {
+  let keys = await loadKeyPair();
+  if (!keys) {
+    const kp = await generateKeyPair();
+    const privJwk = await exportJwk(kp.privateKey);
+    const pubJwk  = await exportJwk(kp.publicKey);
+    await storeKeyPair(privJwk, pubJwk);
+    keys = { privJwk, pubJwk };
+  }
+  adminPrivateKey = await importPrivJwk(keys.privJwk);
+  adminPublicJwk = keys.pubJwk;
+}
 
-navItems.forEach((btn) => {
+async function ensureOwnerRecord(uid) {
+  // Publish owner UID in config so users can derive the shared key
+  const cfgRef = doc(db, "config", "main");
+  const cfgSnap = await getDoc(cfgRef);
+  const cfg = cfgSnap.exists() ? cfgSnap.data() : {};
+  if (!cfgSnap.exists()) {
+    await setDoc(cfgRef, {
+      chatTitle: "ENIGMA",
+      announcement: "",
+      locked: false,
+      maintenance: false,
+      ownerUid: uid,
+      createdAt: serverTimestamp()
+    });
+  } else if (cfg.ownerUid !== uid) {
+    await setDoc(cfgRef, { ownerUid: uid }, { merge: true });
+  }
+
+  // Publish owner public key in users/{uid}
+  const ownerRef = doc(db, "users", uid);
+  const ownerSnap = await getDoc(ownerRef);
+  if (!ownerSnap.exists()) {
+    await setDoc(ownerRef, {
+      uid,
+      role: "owner",
+      email: currentAdmin.email,
+      publicKey: adminPublicJwk,
+      createdAt: serverTimestamp()
+    });
+  } else if (!ownerSnap.data().publicKey) {
+    await setDoc(ownerRef, { publicKey: adminPublicJwk }, { merge: true });
+  }
+}
+
+/* ============================================================
+   NAV
+   ============================================================ */
+document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     const target = btn.dataset.view;
-    navItems.forEach((b) => b.classList.toggle("is-active", b === btn));
-    views.forEach((v) => v.classList.toggle("is-active", v.dataset.view === target));
+    document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("is-active", b === btn));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("is-active", v.dataset.view === target));
 
-    const titles = {
-      overview: "Overview",
-      users: "Users",
-      messages: "Messages",
-      config: "Configuration",
-      logs: "Activity Log"
-    };
+    const titles = { inbox: "Inbox", users: "Users", config: "Configuration", logs: "Activity Log" };
     viewTitle.textContent = titles[target] || "Dashboard";
   });
 });
 
-/* ---------- Live data ---------- */
-let unsubConfig    = null;
-let unsubUsers     = null;
-let unsubMessages  = null;
-let unsubLogs      = null;
-
-let usersCache     = [];
-let messagesCache  = [];
-
-function setConnection(on) {
-  connDot.className = "status-dot " + (on ? "is-on" : "is-off");
-  connText.textContent = on ? "Live" : "Offline";
-}
-
+/* ============================================================
+   LIVE DATA
+   ============================================================ */
 function startLiveData() {
-  setConnection(true);
   loadConfig();
   loadUsers();
-  loadMessages();
+  loadAllMessages();
   loadLogs();
 }
 
-/* ============================================================
-   CONFIG
-   ============================================================ */
 function loadConfig() {
   if (unsubConfig) unsubConfig();
   unsubConfig = onSnapshot(doc(db, "config", "main"), (snap) => {
     if (!snap.exists()) return;
     const d = snap.data();
-
     $("cfg-title").value = d.chatTitle || "";
     $("cfg-announcement").value = d.announcement || "";
-
-    $("cfg-lock").dataset.on        = String(!!d.locked);
+    $("cfg-lock").dataset.on = String(!!d.locked);
     $("cfg-maintenance").dataset.on = String(!!d.maintenance);
-
-    $("stat-chat").textContent = d.locked ? "Locked" : (d.maintenance ? "Maintenance" : "Open");
-    $("stat-chat").className = "stat-value " + (d.locked ? "is-bad" : "is-ok");
-  }, (err) => {
-    console.error(err);
-    setConnection(false);
   });
 }
 
@@ -244,94 +341,91 @@ $("cfg-maintenance").addEventListener("click", async () => {
 function loadUsers() {
   if (unsubUsers) unsubUsers();
   unsubUsers = onSnapshot(collection(db, "users"), (snap) => {
-    usersCache = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    renderUsers();
-    updateStats();
+    usersMap.clear();
+    snap.forEach((d) => usersMap.set(d.id, d.data()));
+    renderUsersTable();
+    renderConvList();
   }, (err) => {
     console.error(err);
-    setConnection(false);
+    setConn(false);
   });
 }
 
-function renderUsers() {
-  const filter = $("users-search").value.trim().toLowerCase();
+function renderUsersTable() {
+  const filter = ($("users-search").value || "").trim().toLowerCase();
   const tbody = $("users-tbody");
   tbody.innerHTML = "";
 
-  const list = filter
-    ? usersCache.filter((u) =>
-        u.id.toLowerCase().includes(filter) ||
-        (u.deviceId || "").toLowerCase().includes(filter))
-    : usersCache;
+  const list = Array.from(usersMap.entries()).filter(([uid, u]) => {
+    if (u.role === "owner") return false;
+    if (!filter) return true;
+    return uid.toLowerCase().includes(filter)
+        || (u.displayName || "").toLowerCase().includes(filter);
+  });
 
   if (list.length === 0) {
     tbody.innerHTML = `<tr><td colspan="5" class="cell-mono">No users.</td></tr>`;
     return;
   }
 
-  list.forEach((u) => {
+  list.forEach(([uid, u]) => {
     const created = u.createdAt?.toDate?.() || null;
     const tr = document.createElement("tr");
-
     tr.innerHTML = `
-      <td class="cell-mono">${u.id.slice(0, 12)}…</td>
-      <td class="cell-mono">${u.deviceId ? u.deviceId.slice(0, 12) + "…" : "—"}</td>
-      <td>${u.banned
-        ? `<span class="badge badge--bad">Banned</span>`
-        : `<span class="badge badge--ok">Active</span>`}</td>
+      <td>${u.displayName || "—"}</td>
+      <td class="cell-mono">${uid.slice(0, 12)}…</td>
+      <td>${u.banned ? `<span class="badge badge--bad">Banned</span>` : `<span class="badge badge--ok">Active</span>`}</td>
       <td class="cell-mono">${created ? created.toLocaleDateString() : "—"}</td>
       <td></td>
     `;
+    const actions = tr.querySelector("td:last-child");
 
-    const actionsCell = tr.querySelector("td:last-child");
+    const openBtn = document.createElement("button");
+    openBtn.className = "btn btn--ghost btn--sm";
+    openBtn.textContent = "Open Chat";
+    openBtn.onclick = () => openConversation(uid);
+    actions.appendChild(openBtn);
 
     if (u.banned) {
-      const unbanBtn = document.createElement("button");
-      unbanBtn.className = "btn btn--ghost btn--sm";
-      unbanBtn.textContent = "Unban";
-      unbanBtn.onclick = () => userUpdate(u.id, { banned: false, banType: null }, "unban");
-      actionsCell.appendChild(unbanBtn);
+      const unban = document.createElement("button");
+      unban.className = "btn btn--ghost btn--sm";
+      unban.textContent = "Unban";
+      unban.style.marginLeft = "6px";
+      unban.onclick = () => updateUser(uid, { banned: false, banType: null }, "unban");
+      actions.appendChild(unban);
     } else {
-      const banBtn = document.createElement("button");
-      banBtn.className = "btn btn--danger btn--sm";
-      banBtn.textContent = "Ban";
-      banBtn.onclick = () => userUpdate(u.id, { banned: true, banType: "perm" }, "ban");
-      actionsCell.appendChild(banBtn);
+      const ban = document.createElement("button");
+      ban.className = "btn btn--danger btn--sm";
+      ban.textContent = "Ban";
+      ban.style.marginLeft = "6px";
+      ban.onclick = () => updateUser(uid, { banned: true, banType: "perm" }, "ban");
+      actions.appendChild(ban);
     }
-
-    const resetBtn = document.createElement("button");
-    resetBtn.className = "btn btn--ghost btn--sm";
-    resetBtn.textContent = "Reset";
-    resetBtn.style.marginLeft = "6px";
-    resetBtn.onclick = () =>
-      userUpdate(u.id, { deviceId: null, resetAt: serverTimestamp() }, "reset_session");
-    actionsCell.appendChild(resetBtn);
 
     tbody.appendChild(tr);
   });
 }
 
-async function userUpdate(uid, data, label) {
+async function updateUser(uid, data, label) {
   try {
     await setDoc(doc(db, "users", uid), data, { merge: true });
     await logAction(label, uid);
     toast("Done");
-  } catch (e) {
-    toast("Failed: " + e.message, true);
-  }
+  } catch (e) { toast("Failed: " + e.message, true); }
 }
 
-$("users-search").addEventListener("input", renderUsers);
+$("users-search").addEventListener("input", renderUsersTable);
 
-/* Create user (generate access code) */
+/* ---- Create access code ---- */
 $("btn-create-user").addEventListener("click", async () => {
   try {
     const code = generateAccessCode();
-    const hash = await sha256(code);
+    const hash = await sha256Hex(code.replace(/-/g, ""));
 
-    await addDoc(collection(db, "accessCodes"), {
+    await setDoc(doc(db, "accessCodes", hash), {
       hash,
       used: false,
+      banned: false,
       createdAt: serverTimestamp(),
       createdBy: auth.currentUser.uid
     });
@@ -340,20 +434,14 @@ $("btn-create-user").addEventListener("click", async () => {
     $("create-user-panel").hidden = false;
     await logAction("create_access_code");
     toast("Access code generated");
-  } catch (e) {
-    toast("Failed: " + e.message, true);
-  }
+  } catch (e) { toast("Failed: " + e.message, true); }
 });
 
 $("btn-copy-code").addEventListener("click", async () => {
   const code = $("new-code-box").textContent;
   if (!code) return;
-  try {
-    await navigator.clipboard.writeText(code);
-    toast("Copied");
-  } catch {
-    toast("Copy failed", true);
-  }
+  try { await navigator.clipboard.writeText(code); toast("Copied"); }
+  catch { toast("Copy failed", true); }
 });
 
 $("btn-close-create").addEventListener("click", () => {
@@ -369,92 +457,241 @@ function generateAccessCode() {
   return out.match(/.{1,4}/g).join("-");
 }
 
-async function sha256(str) {
+async function sha256Hex(str) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /* ============================================================
-   MESSAGES
+   INBOX / CONVERSATIONS
    ============================================================ */
-function loadMessages() {
+function loadAllMessages() {
   if (unsubMessages) unsubMessages();
   const q = query(
     collection(db, "messages"),
-    orderBy("createdAt", "desc"),
-    limit(300)
+    orderBy("createdAt", "asc"),
+    limit(2000)
   );
-  unsubMessages = onSnapshot(q, (snap) => {
-    messagesCache = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    renderMessages();
-    updateStats();
+  unsubMessages = onSnapshot(q, async (snap) => {
+    // Group by conversation partner (the non-owner side)
+    messagesByUser.clear();
+    const adminUid = currentAdmin.uid;
+
+    snap.forEach((d) => {
+      const m = { id: d.id, ...d.data() };
+      const partner = m.senderUid === adminUid ? m.recipientUid : m.senderUid;
+      if (!partner) return;
+      if (!messagesByUser.has(partner)) messagesByUser.set(partner, []);
+      messagesByUser.get(partner).push(m);
+    });
+
+    renderConvList();
+    if (selectedUid) renderActiveChat();
   }, (err) => {
     console.error(err);
-    setConnection(false);
+    setConn(false);
   });
 }
 
-function renderMessages() {
-  const filter = $("messages-search").value.trim();
-  const tbody = $("messages-tbody");
-  tbody.innerHTML = "";
+function renderConvList() {
+  const filter = ($("conv-search").value || "").trim().toLowerCase();
+  const items = $("conv-items");
+  items.innerHTML = "";
 
-  const list = filter
-    ? messagesCache.filter((m) =>
-        m.id.includes(filter) ||
-        (m.ciphertext || "").includes(filter) ||
-        (m.senderUid || "").includes(filter))
-    : messagesCache;
+  const adminUid = currentAdmin?.uid;
+  const entries = [];
 
-  if (list.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="cell-mono">No messages.</td></tr>`;
+  // users known to the system
+  usersMap.forEach((u, uid) => {
+    if (u.role === "owner") return;
+    if (uid === adminUid) return;
+    entries.push({ uid, u });
+  });
+
+  // include partners that appear in messages but not in usersMap
+  messagesByUser.forEach((_, uid) => {
+    if (!usersMap.has(uid) && uid !== adminUid) {
+      entries.push({ uid, u: usersMap.get(uid) || { uid } });
+    }
+  });
+
+  const filtered = entries.filter(({ uid, u }) => {
+    if (!filter) return true;
+    const name = (u.displayName || "").toLowerCase();
+    return name.includes(filter) || uid.toLowerCase().includes(filter);
+  });
+
+  // Sort by latest message descending
+  filtered.sort((a, b) => {
+    const aMsgs = messagesByUser.get(a.uid) || [];
+    const bMsgs = messagesByUser.get(b.uid) || [];
+    const aT = aMsgs[aMsgs.length - 1]?.createdAt?.toMillis?.() || 0;
+    const bT = bMsgs[bMsgs.length - 1]?.createdAt?.toMillis?.() || 0;
+    return bT - aT;
+  });
+
+  if (filtered.length === 0) {
+    items.innerHTML = `<div style="padding:20px;color:var(--txt-3);font-size:12px;text-align:center;">No conversations yet.</div>`;
     return;
   }
 
-  list.forEach((m) => {
-    const date = m.createdAt?.toDate?.() || null;
-    const tr = document.createElement("tr");
-    tr.innerHTML = `
-      <td class="cell-mono">${m.id.slice(0, 8)}…</td>
-      <td class="cell-mono">${(m.senderUid || "—").slice(0, 10)}…</td>
-      <td class="cell-mono">${(m.ciphertext || "").slice(0, 40)}…</td>
-      <td class="cell-mono">${date ? date.toLocaleString() : "—"}</td>
-      <td></td>
+  filtered.forEach(({ uid, u }) => {
+    const msgs = messagesByUser.get(uid) || [];
+    const last = msgs[msgs.length - 1];
+    const name = u.displayName || ("User " + uid.slice(0, 6));
+
+    const el = document.createElement("div");
+    el.className = "conv-item" + (uid === selectedUid ? " is-active" : "");
+    el.innerHTML = `
+      <div class="conv-avatar">${name.charAt(0).toUpperCase()}</div>
+      <div class="conv-meta">
+        <div class="conv-name">${name}</div>
+        <div class="conv-preview">${last ? "Encrypted message" : "No messages yet"}</div>
+      </div>
     `;
-    const actionsCell = tr.querySelector("td:last-child");
-    const delBtn = document.createElement("button");
-    delBtn.className = "btn btn--danger btn--sm";
-    delBtn.textContent = "Delete";
-    delBtn.onclick = async () => {
-      try {
-        await deleteDoc(doc(db, "messages", m.id));
-        await logAction("delete_message", m.id);
-        toast("Deleted");
-      } catch (e) {
-        toast("Failed: " + e.message, true);
-      }
-    };
-    actionsCell.appendChild(delBtn);
-    tbody.appendChild(tr);
+    el.onclick = () => openConversation(uid);
+    items.appendChild(el);
   });
 }
 
-$("messages-search").addEventListener("input", renderMessages);
+$("conv-search").addEventListener("input", renderConvList);
 
-$("btn-clear-all").addEventListener("click", async () => {
-  if (!confirm("Delete ALL messages? This cannot be undone.")) return;
-  try {
-    const snap = await getDocs(collection(db, "messages"));
-    const batch = writeBatch(db);
-    snap.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
-    await logAction("clear_all_messages", `${snap.size} messages`);
-    toast(`Deleted ${snap.size} messages`);
-  } catch (e) {
-    toast("Failed: " + e.message, true);
+async function openConversation(uid) {
+  selectedUid = uid;
+  $("chat-empty").hidden = true;
+  $("chat-active").hidden = false;
+
+  const u = usersMap.get(uid) || {};
+  const name = u.displayName || ("User " + uid.slice(0, 6));
+  $("chat-avatar").textContent = name.charAt(0).toUpperCase();
+  $("chat-name").textContent = name;
+  $("chat-uid").textContent = uid;
+  $("btn-ban").textContent = u.banned ? "Unban" : "Ban";
+  $("btn-ban").className = u.banned ? "btn btn--ghost btn--sm" : "btn btn--danger btn--sm";
+  $("btn-ban").onclick = () => updateUser(uid, { banned: !u.banned, banType: u.banned ? null : "perm" }, u.banned ? "unban" : "ban");
+
+  $("btn-rename").onclick = () => openRenameDialog(uid);
+
+  // Derive AES key for this user
+  if (!userAesKeys.has(uid) && u.publicKey) {
+    try {
+      const pub = await importPubJwk(u.publicKey);
+      const aes = await deriveAes(adminPrivateKey, pub);
+      userAesKeys.set(uid, aes);
+    } catch (e) {
+      console.warn("derive key failed:", e);
+    }
   }
+
+  await renderActiveChat();
+  renderConvList();
+}
+
+async function renderActiveChat() {
+  const container = $("chat-messages");
+  container.innerHTML = "";
+  const msgs = (messagesByUser.get(selectedUid) || []).slice().sort((a, b) => {
+    return (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0);
+  });
+
+  if (msgs.length === 0) {
+    container.innerHTML = `<div class="chat-msgs-empty">No messages yet. Say hello.</div>`;
+    return;
+  }
+
+  const aes = userAesKeys.get(selectedUid);
+  const adminUid = currentAdmin.uid;
+
+  for (const m of msgs) {
+    const isOut = m.senderUid === adminUid;
+    const wrap = document.createElement("div");
+    wrap.className = "msg " + (isOut ? "msg--out" : "msg--in");
+
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+
+    const text = document.createElement("span");
+    let plain = null;
+    if (aes) plain = await decryptText(m.ciphertext, m.iv, aes);
+    text.textContent = plain !== null ? plain : "[unable to decrypt]";
+
+    const time = document.createElement("span");
+    time.className = "bubble-time";
+    time.textContent = formatTime(m.createdAt);
+
+    bubble.appendChild(text);
+    bubble.appendChild(time);
+    wrap.appendChild(bubble);
+    container.appendChild(wrap);
+  }
+
+  requestAnimationFrame(() => {
+    container.scrollTop = container.scrollHeight;
+  });
+}
+
+/* ---- Chat send ---- */
+$("chat-input").addEventListener("input", (e) => {
+  e.target.style.height = "auto";
+  e.target.style.height = Math.min(e.target.scrollHeight, 140) + "px";
+});
+
+$("chat-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!selectedUid) return;
+  const input = $("chat-input");
+  const text = input.value.trim();
+  if (!text) return;
+
+  const aes = userAesKeys.get(selectedUid);
+  if (!aes) return toast("Cannot encrypt — user key missing.", true);
+
+  input.value = "";
+  input.style.height = "auto";
+
+  try {
+    const { ciphertext, iv } = await encryptText(text, aes);
+    await addDoc(collection(db, "messages"), {
+      senderUid: currentAdmin.uid,
+      senderRole: "owner",
+      recipientUid: selectedUid,
+      ciphertext,
+      iv,
+      createdAt: serverTimestamp()
+    });
+  } catch (err) {
+    console.error(err);
+    toast("Failed to send: " + err.message, true);
+  }
+});
+
+/* ---- Rename dialog ---- */
+function openRenameDialog(uid) {
+  const u = usersMap.get(uid) || {};
+  $("rename-input").value = u.displayName || "";
+  $("rename-overlay").hidden = false;
+  $("rename-overlay").dataset.uid = uid;
+  setTimeout(() => $("rename-input").focus(), 50);
+}
+
+$("rename-cancel").addEventListener("click", () => {
+  $("rename-overlay").hidden = true;
+});
+
+$("rename-save").addEventListener("click", async () => {
+  const uid = $("rename-overlay").dataset.uid;
+  const val = $("rename-input").value.trim();
+  if (!uid) return;
+  try {
+    await setDoc(doc(db, "users", uid), { displayName: val || null }, { merge: true });
+    await logAction("rename_user", uid);
+    toast("Renamed");
+    $("rename-overlay").hidden = true;
+    if (selectedUid === uid) {
+      const u = usersMap.get(uid) || {};
+      $("chat-name").textContent = u.displayName || ("User " + uid.slice(0, 6));
+    }
+  } catch (e) { toast("Failed: " + e.message, true); }
 });
 
 /* ============================================================
@@ -462,58 +699,26 @@ $("btn-clear-all").addEventListener("click", async () => {
    ============================================================ */
 function loadLogs() {
   if (unsubLogs) unsubLogs();
-  const q = query(
-    collection(db, "logs"),
-    orderBy("timestamp", "desc"),
-    limit(100)
-  );
+  const q = query(collection(db, "logs"), orderBy("timestamp", "desc"), limit(200));
   unsubLogs = onSnapshot(q, (snap) => {
-    const logs = snap.docs.map((d) => d.data());
-
-    // Table
     const tbody = $("logs-tbody");
     tbody.innerHTML = "";
-    if (logs.length === 0) {
+    if (snap.empty) {
       tbody.innerHTML = `<tr><td colspan="5" class="cell-mono">No activity.</td></tr>`;
-    } else {
-      logs.forEach((l) => {
-        const t = l.timestamp?.toDate?.() || null;
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td class="cell-mono">${t ? t.toLocaleString() : "—"}</td>
-          <td class="cell-mono">${l.adminEmail || "—"}</td>
-          <td>${l.action || "—"}</td>
-          <td class="cell-mono">${l.target || "—"}</td>
-          <td>${l.result || "—"}</td>
-        `;
-        tbody.appendChild(tr);
-      });
+      return;
     }
-
-    // Overview mini
-    const mini = $("overview-logs");
-    mini.innerHTML = "";
-    logs.slice(0, 6).forEach((l) => {
+    snap.forEach((d) => {
+      const l = d.data();
       const t = l.timestamp?.toDate?.() || null;
-      const div = document.createElement("div");
-      div.className = "mini-log-item";
-      div.innerHTML = `
-        <span>${l.action || "—"} ${l.target ? "→ " + l.target : ""}</span>
-        <time>${t ? t.toLocaleString() : "—"}</time>
+      const tr = document.createElement("tr");
+      tr.innerHTML = `
+        <td class="cell-mono">${t ? t.toLocaleString() : "—"}</td>
+        <td class="cell-mono">${l.adminEmail || "—"}</td>
+        <td>${l.action || "—"}</td>
+        <td class="cell-mono">${l.target || "—"}</td>
+        <td>${l.result || "—"}</td>
       `;
-      mini.appendChild(div);
+      tbody.appendChild(tr);
     });
-  }, (err) => {
-    console.error(err);
-    setConnection(false);
   });
-}
-
-/* ============================================================
-   STATS
-   ============================================================ */
-function updateStats() {
-  $("stat-users").textContent = usersCache.length;
-  $("stat-messages").textContent = messagesCache.length;
-  $("stat-banned").textContent = usersCache.filter((u) => u.banned).length;
 }
