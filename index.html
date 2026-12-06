@@ -10,9 +10,7 @@
 </head>
 <body>
 
-  <!-- ============================================================
-       LOGIN SCREEN
-       ============================================================ -->
+  <!-- LOGIN -->
   <div id="login-screen" class="login-screen is-active">
     <div class="login-bg" aria-hidden="true">
       <div class="login-grid"></div>
@@ -54,35 +52,26 @@
     </div>
   </div>
 
-  <!-- ============================================================
-       DASHBOARD
-       ============================================================ -->
+  <!-- DASHBOARD -->
   <div id="dashboard" class="dashboard">
-
-    <!-- Sidebar -->
     <aside class="sidebar">
       <div class="sidebar-brand">
         <span class="sidebar-logo">E</span>
         <span class="sidebar-name">ENIGMA</span>
       </div>
-
       <nav class="sidebar-nav">
         <button class="nav-item is-active" data-view="inbox">Inbox</button>
         <button class="nav-item" data-view="users">Users</button>
         <button class="nav-item" data-view="config">Configuration</button>
         <button class="nav-item" data-view="logs">Activity Log</button>
       </nav>
-
       <div class="sidebar-foot">
         <span id="sidebar-email" class="sidebar-email"></span>
         <button id="signout-btn" class="btn btn--ghost">Sign out</button>
       </div>
     </aside>
 
-    <!-- Main -->
     <main class="main">
-
-      <!-- Topbar -->
       <header class="topbar">
         <h1 id="view-title" class="view-title">Inbox</h1>
         <div class="topbar-status">
@@ -91,11 +80,9 @@
         </div>
       </header>
 
-      <!-- ============ INBOX (chat list + chat) ============ -->
+      <!-- INBOX -->
       <section class="view is-active" data-view="inbox">
         <div class="chat-layout">
-
-          <!-- Conversation list -->
           <aside class="conv-list">
             <div class="conv-list-head">
               <input id="conv-search" class="input input--sm" type="text" placeholder="Search conversations…" />
@@ -103,7 +90,6 @@
             <div id="conv-items" class="conv-items"></div>
           </aside>
 
-          <!-- Chat panel -->
           <div class="chat-panel">
             <div id="chat-empty" class="chat-empty">
               <div class="chat-empty-inner">
@@ -129,9 +115,7 @@
               </div>
 
               <div id="chat-messages" class="chat-messages">
-                <div id="chat-msgs-empty" class="chat-msgs-empty">
-                  No messages yet. Say hello.
-                </div>
+                <div id="chat-msgs-empty" class="chat-msgs-empty">No messages yet. Say hello.</div>
               </div>
 
               <form id="chat-form" class="chat-composer" autocomplete="off">
@@ -147,7 +131,7 @@
         </div>
       </section>
 
-      <!-- ============ USERS ============ -->
+      <!-- USERS -->
       <section class="view" data-view="users">
         <div class="view-toolbar">
           <button id="btn-create-user" class="btn btn--primary">Create Access Code</button>
@@ -180,7 +164,7 @@
         </div>
       </section>
 
-      <!-- ============ CONFIG ============ -->
+      <!-- CONFIG -->
       <section class="view" data-view="config">
         <div class="panel">
           <h2 class="panel-title">Chat Settings</h2>
@@ -209,7 +193,7 @@
         </div>
       </section>
 
-      <!-- ============ LOGS ============ -->
+      <!-- LOGS -->
       <section class="view" data-view="logs">
         <div class="table-wrap">
           <table class="data-table">
@@ -226,11 +210,9 @@
           </table>
         </div>
       </section>
-
     </main>
   </div>
 
-  <!-- Rename dialog -->
   <div id="rename-overlay" class="overlay" hidden>
     <div class="overlay-card">
       <h2 class="overlay-title">Rename User</h2>
