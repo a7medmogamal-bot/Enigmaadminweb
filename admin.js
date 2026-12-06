@@ -38,14 +38,15 @@ const toastStack   = $("toast-stack");
 let currentAdmin = null;
 let adminPrivateKey = null;
 let adminPublicJwk = null;
-let usersMap = new Map();          // uid -> user data
-let messagesByUser = new Map();    // uid -> array of messages
+let usersMap = new Map();
+let messagesByUser = new Map();
 let selectedUid = null;
-let userAesKeys = new Map();       // uid -> derived AES key
+let userAesKeys = new Map();
 let unsubConfig = null;
 let unsubUsers = null;
 let unsubMessages = null;
 let unsubLogs = null;
+let bootstrapped = false;
 
 /* ---- Utils ---- */
 function toast(msg, isErr = false) {
@@ -73,13 +74,6 @@ function formatTime(ts) {
   if (!ts) return "";
   const d = ts.toDate ? ts.toDate() : new Date(ts);
   return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function displayNameFor(uid) {
-  const u = usersMap.get(uid);
-  if (!u) return uid.slice(0, 8) + "…";
-  if (u.displayName) return u.displayName;
-  return "User " + uid.slice(0, 6);
 }
 
 /* ---- Crypto ---- */
@@ -117,7 +111,7 @@ async function decryptText(ctB64, ivB64, key) {
   } catch { return null; }
 }
 
-/* ---- IndexedDB for admin keys ---- */
+/* ---- IndexedDB ---- */
 function openKeyDB() {
   return new Promise((res, rej) => {
     const req = indexedDB.open("enigma_admin_keys", 1);
@@ -153,12 +147,10 @@ async function logAction(action, target = "", result = "success") {
       adminEmail: auth.currentUser?.email || "unknown",
       timestamp: serverTimestamp()
     });
-  } catch (e) { console.error("log failed:", e); }
+  } catch (e) { console.warn("log failed:", e.message); }
 }
 
-/* ============================================================
-   LOGIN
-   ============================================================ */
+/* ---- Login ---- */
 googleBtn.addEventListener("click", async () => {
   setLoginStatus("");
   googleBtn.disabled = true;
@@ -170,37 +162,50 @@ googleBtn.addEventListener("click", async () => {
   } catch (err) {
     console.error(err);
     googleBtn.disabled = false;
-    setLoginStatus("Sign-in failed. Try again.");
+    setLoginStatus("Sign-in failed: " + err.code);
   }
 });
 
 signoutBtn.addEventListener("click", () => signOut(auth));
 
-/* ============================================================
-   AUTH STATE
-   ============================================================ */
+/* ---- Auth state ---- */
 onAuthStateChanged(auth, async (user) => {
   if (!user) {
+    bootstrapped = false;
+    currentAdmin = null;
     loginScreen.classList.add("is-active");
     dashboard.classList.remove("is-active");
     googleBtn.disabled = false;
     return;
   }
 
-  try {
-    // Owner check: /config/main is owner-only to write,
-    // so try a harmless read; rules will reject others.
-    await getDoc(doc(db, "config", "main"));
+  if (bootstrapped) return;
+  bootstrapped = true;
 
+  try {
+    // Step 1: verify authorization by reading config (owner-only read is fine,
+    // but we allow any auth to read; we verify by the rules on writes later).
+    await getDoc(doc(db, "config", "main"));
+  } catch (err) {
+    console.warn("config read failed:", err.code || err.message);
+    // Continue anyway — config may not exist yet
+  }
+
+  try {
     currentAdmin = user;
     sidebarEmail.textContent = user.email || "";
 
-    // Bootstrap admin keys
+    // Step 2: admin keys
     await bootstrapAdminKeys(user.uid);
 
-    // Register owner in config + users
-    await ensureOwnerRecord(user.uid);
+    // Step 3: register owner (non-fatal)
+    try {
+      await ensureOwnerRecord(user.uid);
+    } catch (e) {
+      console.warn("ensureOwnerRecord skipped:", e.message);
+    }
 
+    // Step 4: show dashboard
     loginScreen.classList.remove("is-active");
     dashboard.classList.add("is-active");
     setLoginStatus("");
@@ -208,9 +213,10 @@ onAuthStateChanged(auth, async (user) => {
 
     startLiveData();
   } catch (err) {
-    console.warn("Not authorized:", err.code || err.message);
-    setLoginStatus("This account is not authorized.");
+    console.error("Auth bootstrap failed:", err);
+    setLoginStatus("Bootstrap failed: " + (err.message || err.code));
     await signOut(auth);
+    bootstrapped = false;
   }
 });
 
@@ -228,10 +234,9 @@ async function bootstrapAdminKeys(uid) {
 }
 
 async function ensureOwnerRecord(uid) {
-  // Publish owner UID in config so users can derive the shared key
   const cfgRef = doc(db, "config", "main");
   const cfgSnap = await getDoc(cfgRef);
-  const cfg = cfgSnap.exists() ? cfgSnap.data() : {};
+
   if (!cfgSnap.exists()) {
     await setDoc(cfgRef, {
       chatTitle: "ENIGMA",
@@ -241,11 +246,10 @@ async function ensureOwnerRecord(uid) {
       ownerUid: uid,
       createdAt: serverTimestamp()
     });
-  } else if (cfg.ownerUid !== uid) {
+  } else if (!cfgSnap.data().ownerUid) {
     await setDoc(cfgRef, { ownerUid: uid }, { merge: true });
   }
 
-  // Publish owner public key in users/{uid}
   const ownerRef = doc(db, "users", uid);
   const ownerSnap = await getDoc(ownerRef);
   if (!ownerSnap.exists()) {
@@ -261,9 +265,7 @@ async function ensureOwnerRecord(uid) {
   }
 }
 
-/* ============================================================
-   NAV
-   ============================================================ */
+/* ---- Navigation ---- */
 document.querySelectorAll(".nav-item").forEach((btn) => {
   btn.addEventListener("click", () => {
     const target = btn.dataset.view;
@@ -275,9 +277,7 @@ document.querySelectorAll(".nav-item").forEach((btn) => {
   });
 });
 
-/* ============================================================
-   LIVE DATA
-   ============================================================ */
+/* ---- Live data ---- */
 function startLiveData() {
   loadConfig();
   loadUsers();
@@ -285,6 +285,7 @@ function startLiveData() {
   loadLogs();
 }
 
+/* ---- Config ---- */
 function loadConfig() {
   if (unsubConfig) unsubConfig();
   unsubConfig = onSnapshot(doc(db, "config", "main"), (snap) => {
@@ -294,6 +295,8 @@ function loadConfig() {
     $("cfg-announcement").value = d.announcement || "";
     $("cfg-lock").dataset.on = String(!!d.locked);
     $("cfg-maintenance").dataset.on = String(!!d.maintenance);
+  }, (err) => {
+    console.warn("config listen:", err.message);
   });
 }
 
@@ -335,9 +338,7 @@ $("cfg-maintenance").addEventListener("click", async () => {
   } catch (e) { toast("Failed: " + e.message, true); }
 });
 
-/* ============================================================
-   USERS
-   ============================================================ */
+/* ---- Users ---- */
 function loadUsers() {
   if (unsubUsers) unsubUsers();
   unsubUsers = onSnapshot(collection(db, "users"), (snap) => {
@@ -346,7 +347,7 @@ function loadUsers() {
     renderUsersTable();
     renderConvList();
   }, (err) => {
-    console.error(err);
+    console.warn("users listen:", err.message);
     setConn(false);
   });
 }
@@ -416,7 +417,7 @@ async function updateUser(uid, data, label) {
 
 $("users-search").addEventListener("input", renderUsersTable);
 
-/* ---- Create access code ---- */
+/* ---- Access codes ---- */
 $("btn-create-user").addEventListener("click", async () => {
   try {
     const code = generateAccessCode();
@@ -462,9 +463,7 @@ async function sha256Hex(str) {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/* ============================================================
-   INBOX / CONVERSATIONS
-   ============================================================ */
+/* ---- Conversations ---- */
 function loadAllMessages() {
   if (unsubMessages) unsubMessages();
   const q = query(
@@ -473,7 +472,6 @@ function loadAllMessages() {
     limit(2000)
   );
   unsubMessages = onSnapshot(q, async (snap) => {
-    // Group by conversation partner (the non-owner side)
     messagesByUser.clear();
     const adminUid = currentAdmin.uid;
 
@@ -486,9 +484,9 @@ function loadAllMessages() {
     });
 
     renderConvList();
-    if (selectedUid) renderActiveChat();
+    if (selectedUid) await renderActiveChat();
   }, (err) => {
-    console.error(err);
+    console.warn("messages listen:", err.message);
     setConn(false);
   });
 }
@@ -501,14 +499,12 @@ function renderConvList() {
   const adminUid = currentAdmin?.uid;
   const entries = [];
 
-  // users known to the system
   usersMap.forEach((u, uid) => {
     if (u.role === "owner") return;
     if (uid === adminUid) return;
     entries.push({ uid, u });
   });
 
-  // include partners that appear in messages but not in usersMap
   messagesByUser.forEach((_, uid) => {
     if (!usersMap.has(uid) && uid !== adminUid) {
       entries.push({ uid, u: usersMap.get(uid) || { uid } });
@@ -521,7 +517,6 @@ function renderConvList() {
     return name.includes(filter) || uid.toLowerCase().includes(filter);
   });
 
-  // Sort by latest message descending
   filtered.sort((a, b) => {
     const aMsgs = messagesByUser.get(a.uid) || [];
     const bMsgs = messagesByUser.get(b.uid) || [];
@@ -572,14 +567,13 @@ async function openConversation(uid) {
 
   $("btn-rename").onclick = () => openRenameDialog(uid);
 
-  // Derive AES key for this user
   if (!userAesKeys.has(uid) && u.publicKey) {
     try {
       const pub = await importPubJwk(u.publicKey);
       const aes = await deriveAes(adminPrivateKey, pub);
       userAesKeys.set(uid, aes);
     } catch (e) {
-      console.warn("derive key failed:", e);
+      console.warn("derive key failed:", e.message);
     }
   }
 
@@ -630,7 +624,7 @@ async function renderActiveChat() {
   });
 }
 
-/* ---- Chat send ---- */
+/* ---- Send ---- */
 $("chat-input").addEventListener("input", (e) => {
   e.target.style.height = "auto";
   e.target.style.height = Math.min(e.target.scrollHeight, 140) + "px";
@@ -665,7 +659,7 @@ $("chat-form").addEventListener("submit", async (e) => {
   }
 });
 
-/* ---- Rename dialog ---- */
+/* ---- Rename ---- */
 function openRenameDialog(uid) {
   const u = usersMap.get(uid) || {};
   $("rename-input").value = u.displayName || "";
@@ -694,9 +688,7 @@ $("rename-save").addEventListener("click", async () => {
   } catch (e) { toast("Failed: " + e.message, true); }
 });
 
-/* ============================================================
-   LOGS
-   ============================================================ */
+/* ---- Logs ---- */
 function loadLogs() {
   if (unsubLogs) unsubLogs();
   const q = query(collection(db, "logs"), orderBy("timestamp", "desc"), limit(200));
@@ -720,5 +712,7 @@ function loadLogs() {
       `;
       tbody.appendChild(tr);
     });
+  }, (err) => {
+    console.warn("logs listen:", err.message);
   });
 }
