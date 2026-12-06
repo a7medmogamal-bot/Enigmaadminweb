@@ -58,6 +58,8 @@
        DASHBOARD
        ============================================================ -->
   <div id="dashboard" class="dashboard">
+
+    <!-- Sidebar -->
     <aside class="sidebar">
       <div class="sidebar-brand">
         <span class="sidebar-logo">E</span>
@@ -65,9 +67,8 @@
       </div>
 
       <nav class="sidebar-nav">
-        <button class="nav-item is-active" data-view="overview">Overview</button>
+        <button class="nav-item is-active" data-view="inbox">Inbox</button>
         <button class="nav-item" data-view="users">Users</button>
-        <button class="nav-item" data-view="messages">Messages</button>
         <button class="nav-item" data-view="config">Configuration</button>
         <button class="nav-item" data-view="logs">Activity Log</button>
       </nav>
@@ -78,55 +79,87 @@
       </div>
     </aside>
 
+    <!-- Main -->
     <main class="main">
+
+      <!-- Topbar -->
       <header class="topbar">
-        <h1 id="view-title" class="view-title">Overview</h1>
+        <h1 id="view-title" class="view-title">Inbox</h1>
         <div class="topbar-status">
           <span class="status-dot" id="conn-dot"></span>
           <span id="conn-text">Live</span>
         </div>
       </header>
 
-      <!-- OVERVIEW -->
-      <section class="view is-active" data-view="overview">
-        <div class="stat-grid">
-          <div class="stat-card">
-            <span class="stat-label">Total Users</span>
-            <span class="stat-value" id="stat-users">—</span>
-          </div>
-          <div class="stat-card">
-            <span class="stat-label">Total Messages</span>
-            <span class="stat-value" id="stat-messages">—</span>
-          </div>
-          <div class="stat-card">
-            <span class="stat-label">Banned Users</span>
-            <span class="stat-value" id="stat-banned">—</span>
-          </div>
-          <div class="stat-card">
-            <span class="stat-label">Chat Status</span>
-            <span class="stat-value" id="stat-chat">—</span>
-          </div>
-        </div>
+      <!-- ============ INBOX (chat list + chat) ============ -->
+      <section class="view is-active" data-view="inbox">
+        <div class="chat-layout">
 
-        <div class="panel">
-          <h2 class="panel-title">Recent Activity</h2>
-          <div id="overview-logs" class="mini-log"></div>
+          <!-- Conversation list -->
+          <aside class="conv-list">
+            <div class="conv-list-head">
+              <input id="conv-search" class="input input--sm" type="text" placeholder="Search conversations…" />
+            </div>
+            <div id="conv-items" class="conv-items"></div>
+          </aside>
+
+          <!-- Chat panel -->
+          <div class="chat-panel">
+            <div id="chat-empty" class="chat-empty">
+              <div class="chat-empty-inner">
+                <div class="chat-empty-glyph"></div>
+                <p class="chat-empty-title">Select a conversation</p>
+                <p class="chat-empty-sub">Pick a user from the list to start chatting.</p>
+              </div>
+            </div>
+
+            <div id="chat-active" class="chat-active" hidden>
+              <div class="chat-active-head">
+                <div class="chat-active-info">
+                  <div class="avatar" id="chat-avatar">?</div>
+                  <div>
+                    <h2 id="chat-name" class="chat-active-name">—</h2>
+                    <span id="chat-uid" class="chat-active-uid"></span>
+                  </div>
+                </div>
+                <div class="chat-active-actions">
+                  <button id="btn-rename" class="btn btn--ghost btn--sm">Rename</button>
+                  <button id="btn-ban" class="btn btn--danger btn--sm">Ban</button>
+                </div>
+              </div>
+
+              <div id="chat-messages" class="chat-messages">
+                <div id="chat-msgs-empty" class="chat-msgs-empty">
+                  No messages yet. Say hello.
+                </div>
+              </div>
+
+              <form id="chat-form" class="chat-composer" autocomplete="off">
+                <textarea id="chat-input" class="input chat-input" rows="1" placeholder="Write a reply…" maxlength="4000"></textarea>
+                <button type="submit" class="btn btn--primary chat-send" aria-label="Send">
+                  <svg viewBox="0 0 24 24" width="20" height="20">
+                    <path d="M3.4 20.4 21 12 3.4 3.6l2.6 7.1 9 1.3-9 1.3-2.6 7.1Z" fill="currentColor"/>
+                  </svg>
+                </button>
+              </form>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- USERS -->
+      <!-- ============ USERS ============ -->
       <section class="view" data-view="users">
         <div class="view-toolbar">
-          <button id="btn-create-user" class="btn btn--primary">Create User</button>
-          <input id="users-search" class="input" type="text" placeholder="Search by UID or device…" />
+          <button id="btn-create-user" class="btn btn--primary">Create Access Code</button>
+          <input id="users-search" class="input" type="text" placeholder="Search users…" />
         </div>
 
         <div id="create-user-panel" class="panel" hidden>
-          <h2 class="panel-title">New User Access Code</h2>
+          <h2 class="panel-title">New Access Code</h2>
           <p class="panel-hint">Give this code to the user. It will not be shown again.</p>
           <div id="new-code-box" class="code-box"></div>
           <div class="panel-row">
-            <button id="btn-copy-code" class="btn btn--ghost">Copy Code</button>
+            <button id="btn-copy-code" class="btn btn--ghost">Copy</button>
             <button id="btn-close-create" class="btn btn--ghost">Close</button>
           </div>
         </div>
@@ -135,8 +168,8 @@
           <table class="data-table">
             <thead>
               <tr>
+                <th>Name</th>
                 <th>UID</th>
-                <th>Device</th>
                 <th>Status</th>
                 <th>Created</th>
                 <th>Actions</th>
@@ -147,29 +180,7 @@
         </div>
       </section>
 
-      <!-- MESSAGES -->
-      <section class="view" data-view="messages">
-        <div class="view-toolbar">
-          <input id="messages-search" class="input" type="text" placeholder="Search by ID or ciphertext…" />
-          <button id="btn-clear-all" class="btn btn--danger">Delete All Messages</button>
-        </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>ID</th>
-                <th>Sender</th>
-                <th>Ciphertext</th>
-                <th>Date</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody id="messages-tbody"></tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- CONFIG -->
+      <!-- ============ CONFIG ============ -->
       <section class="view" data-view="config">
         <div class="panel">
           <h2 class="panel-title">Chat Settings</h2>
@@ -187,7 +198,7 @@
           </div>
 
           <div class="toggle-row">
-            <span>Lock Chat</span>
+            <span>Lock Chat (all users)</span>
             <button id="cfg-lock" class="toggle" data-on="false"><span class="toggle-knob"></span></button>
           </div>
 
@@ -198,7 +209,7 @@
         </div>
       </section>
 
-      <!-- LOGS -->
+      <!-- ============ LOGS ============ -->
       <section class="view" data-view="logs">
         <div class="table-wrap">
           <table class="data-table">
@@ -215,7 +226,20 @@
           </table>
         </div>
       </section>
+
     </main>
+  </div>
+
+  <!-- Rename dialog -->
+  <div id="rename-overlay" class="overlay" hidden>
+    <div class="overlay-card">
+      <h2 class="overlay-title">Rename User</h2>
+      <input id="rename-input" class="input" type="text" maxlength="32" placeholder="Display name" />
+      <div class="overlay-actions">
+        <button id="rename-cancel" class="btn btn--ghost">Cancel</button>
+        <button id="rename-save" class="btn btn--primary">Save</button>
+      </div>
+    </div>
   </div>
 
   <div id="toast-stack" class="toast-stack"></div>
